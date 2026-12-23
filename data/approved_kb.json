@@ -1,0 +1,66 @@
+[
+  {
+    "kb_id": "KB-ACCESS-014",
+    "title": "SSO / SAML Login Failure",
+    "category": "Access & Identity",
+    "symptoms_summary": "Error SAML_SIG_04; redirect loop on /sso/callback; elevated 401/403 responses.",
+    "approved_resolution_template": "Rotate SP metadata XML with the latest IdP signing certificate in {app} ({env}) and clear stale session cookies.",
+    "source_type": "approved_runbook_synthetic"
+  },
+  {
+    "kb_id": "KB-ACCESS-021",
+    "title": "MFA Token / Push Lockout",
+    "category": "Access & Identity",
+    "symptoms_summary": "OTP validation timeout; NTP drift > 90s on auth node; repeated login retries.",
+    "approved_resolution_template": "Resync NTP time service on affected auth nodes, verify push gateway status, and trigger temporary backup code reset for locked users.",
+    "source_type": "approved_runbook_synthetic"
+  },
+  {
+    "kb_id": "KB-APP-108",
+    "title": "HTTP 502 / 504 Gateway Timeout",
+    "category": "Application Failure",
+    "symptoms_summary": "HTTP 504 at ingress; upstream keepalive reset; p99 latency > 12s.",
+    "approved_resolution_template": "Align ingress proxy read timeout above backend worker timeout, scale {app} replicas in {env}, and inspect slow downstream dependency calls.",
+    "source_type": "approved_runbook_synthetic"
+  },
+  {
+    "kb_id": "KB-APP-119",
+    "title": "Job Queue / Batch Stuck",
+    "category": "Application Failure",
+    "symptoms_summary": "Queue depth > 15,000 messages; consumer heartbeat missed; retry dead-letter count rising.",
+    "approved_resolution_template": "Restart stalled worker consumers on {app} ({env}), inspect poison messages in dead-letter queue, and verify broker connection health.",
+    "source_type": "approved_runbook_synthetic"
+  },
+  {
+    "kb_id": "KB-NET-204",
+    "title": "TLS Certificate Expiration",
+    "category": "Configuration & Network",
+    "symptoms_summary": "SSL_ERROR_EXPIRED_CERT or chain incomplete; curl/TLS handshake exits with code 60.",
+    "approved_resolution_template": "Renew and deploy the leaf + intermediate CA bundle to the {app} load balancer in {env} and verify expiry date via openssl s_client.",
+    "source_type": "approved_runbook_synthetic"
+  },
+  {
+    "kb_id": "KB-NET-212",
+    "title": "DNS / Ingress Routing Mismatch",
+    "category": "Configuration & Network",
+    "symptoms_summary": "SERVFAIL/NXDOMAIN on internal resolver; mismatched A/CNAME record; stale edge cache.",
+    "approved_resolution_template": "Update authoritative DNS record for {app} ({env}), check TTL propagation, and purge stale edge/resolver cache entries.",
+    "source_type": "approved_runbook_synthetic"
+  },
+  {
+    "kb_id": "KB-DB-305",
+    "title": "Connection Pool Exhaustion",
+    "category": "Database & Storage",
+    "symptoms_summary": "Hikari/DB pool wait > 5s; active connections near max_connections; HTTP 500 on read/write.",
+    "approved_resolution_template": "Terminate idle-in-transaction sessions, tune max pool size and idle timeout for {app} ({env}), and check for unclosed DB connections.",
+    "source_type": "approved_runbook_synthetic"
+  },
+  {
+    "kb_id": "KB-DB-318",
+    "title": "Disk / Volume Capacity Alert",
+    "category": "Database & Storage",
+    "symptoms_summary": "Filesystem usage > 90%; write stalls or log rotation failures; inode/space warning alert.",
+    "approved_resolution_template": "Archive/rotate oversized logs on {app} ({env}), expand persistent volume capacity, and verify free space and write health.",
+    "source_type": "approved_runbook_synthetic"
+  }
+]

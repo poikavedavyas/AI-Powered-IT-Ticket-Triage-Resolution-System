@@ -1,0 +1,23 @@
+# Secrets & local dumps
+.env
+.env.*
+!.env.example
+*.sql
+*.dump
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Vite
+node_modules/
+dist/
+build/
+
+# Docker / OS
+pgdata/
+.DS_Store
