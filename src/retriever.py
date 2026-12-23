@@ -22,6 +22,7 @@ class RetrievalFilters:
     assignment_group: str | None = None
     start_date: str | None = None  # ISO date or datetime string, e.g. "2026-10-01"
     end_date: str | None = None
+    resolved_only: bool = False
 
 
 @dataclass
@@ -60,24 +61,21 @@ class TicketRetriever:
         )
         self.tfidf_matrix = self.vectorizer.fit_transform(corpus)
 
+   
     @staticmethod
     def _build_search_text(df: pd.DataFrame) -> pd.Series:
         title = df.get("title", pd.Series("", index=df.index)).fillna("")
-        desc = df.get("description", pd.DataFrame(index=df.index)).get("description", pd.Series("", index=df.index))
-        if isinstance(desc, pd.DataFrame):
-            desc = pd.Series("", index=df.index)
-        desc = desc.fillna("")
+        description = df.get("description", pd.Series("", index=df.index)).fillna("")
         symptoms = df.get("symptoms", pd.Series("", index=df.index)).fillna("")
-        resolution = df.get("resolution_steps", pd.Series("", index=df.index)).fillna("")
+
         return (
             title.astype(str)
-            + " | "
+            + " "
             + symptoms.astype(str)
-            + " | "
-            + desc.astype(str)
-            + " | "
-            + resolution.astype(str)
+            + " "
+            + description.astype(str)
         )
+
 
     def apply_filters(self, filters: RetrievalFilters | None) -> pd.Index:
         mask = pd.Series(True, index=self.df.index)

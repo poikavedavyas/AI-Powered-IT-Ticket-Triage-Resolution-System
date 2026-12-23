@@ -160,6 +160,7 @@ def triage_and_recommend(
         environment=req.environment,
         status=req.status_filter,
         assignment_group=req.assignment_group,
+        resolved_only=True,
     )
 
     pool: ThreadPoolExecutor = app.state.pool
