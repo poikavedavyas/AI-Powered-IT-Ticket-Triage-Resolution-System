@@ -47,20 +47,24 @@ export const triageTicket = (token, payload) =>
 
 export const submitFeedback = (
   token,
-  { event_id, feedback_label, reviewer_notes = '', resolution_minutes, assisted_resolution_minutes }
-) => {
-  const minutes = assisted_resolution_minutes ?? resolution_minutes
-  return request('/feedback', {
+  { event_id, feedback_label, reviewer_notes = '' }
+) =>
+  request('/feedback', {
     method: 'POST',
     token,
     body: {
       event_id,
       feedback_label,
       reviewer_notes,
-      assisted_resolution_minutes: minutes != null ? Number(minutes) : null,
     },
   })
-}
+
+export const updateTicketStatus = (token, ticketId, status) =>
+  request(`/tickets/${encodeURIComponent(ticketId)}/status`, {
+    method: 'PATCH',
+    token,
+    body: { status },
+  })
 
 export const fetchMttr = (token) =>
   request('/mttr', { token })

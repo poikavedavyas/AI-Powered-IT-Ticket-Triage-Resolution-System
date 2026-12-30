@@ -1,13 +1,32 @@
+
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-import json
-from pathlib import Path
+import uuid
 from typing import Any
+
+from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
+
+from db.models import (
+    AuditEventRecord,
+    FeedbackEventRecord,
+    TicketRecord,
+    User,
+)
+from db.session import SessionLocal
 
 
 VALID_FEEDBACK_LABELS = ("Useful", "Incorrect", "Unresolved")
+
+VALID_TICKET_STATUSES = (
+    "open",
+    "In Progress",
+    "Escalated",
+    "Resolved",
+    "Closed",
+)
 
 
 @dataclass
@@ -44,45 +63,101 @@ class MttrSummary:
     reviewed_events: int
     escalated_events: int
     feedback_counts: dict[str, int] = field(default_factory=dict)
-    avg_manual_baseline_minutes: float = 0.0
-    avg_assisted_minutes: float = 0.0
-    avg_time_saved_minutes: float = 0.0
-    mttr_reduction_pct: float = 0.0
+    total_resolved_tickets: int = 0
+    measured_tickets: int = 0
+    unmeasured_resolved_tickets: int = 0
+    avg_resolution_minutes: float = 0.0
 
 
 class AuditAndMttrTracker:
+
     def __init__(
         self,
-        log_path: str | Path = "data/audit_log.jsonl",
+        log_path: str | None = None,
         default_manual_baseline_minutes: float = 45.0,
     ) -> None:
-        self.log_path = Path(log_path)
-        self.default_manual_baseline_minutes = float(default_manual_baseline_minutes)
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        if not self.log_path.exists():
-            self.log_path.touch()
+        # log_path is retained temporarily for compatibility.
+        # Audit records are stored in PostgreSQL.
+        self.default_manual_baseline_minutes = float(
+            default_manual_baseline_minutes
+        )
 
     @staticmethod
-    def _now_iso() -> str:
-        return datetime.now(timezone.utc).isoformat()
+    def _now() -> datetime:
+        return datetime.now(timezone.utc)
+
+    @staticmethod
+    def _get_user_id(db, analyst_id: str | None) -> str | None:
+        if not analyst_id:
+            return None
+
+        user = db.execute(
+            select(User).where(User.user_id == analyst_id)
+        ).scalar_one_or_none()
+
+        return user.user_id if user else None
+
+    @staticmethod
+    def _latest_feedback(event: AuditEventRecord):
+        if not event.feedback_events:
+            return None
+
+        return max(
+            event.feedback_events,
+            key=lambda feedback: (feedback.created_at, feedback.id),
+        )
+
+    @classmethod
+    def _to_audit_event(cls, record: AuditEventRecord) -> AuditEvent:
+        feedback = cls._latest_feedback(record)
+
+        return AuditEvent(
+            event_id=record.event_id,
+            recorded_at=record.recorded_at.isoformat(),
+            ticket_id=record.ticket_id,
+            application=record.application,
+            environment=record.environment,
+            predicted_category=record.predicted_category,
+            predicted_subcategory=record.predicted_subcategory,
+            predicted_priority=record.predicted_priority,
+            category_confidence=record.category_confidence,
+            category_margin=record.category_margin,
+            needs_human_review=record.needs_human_review,
+            recommendation_status=record.recommendation_status,
+            auto_remediation_performed=record.auto_remediation_performed,
+            top_match_ids=record.top_match_ids or [],
+            cited_source_ids=record.cited_source_ids or [],
+            escalation_reasons=record.escalation_reasons or [],
+            feedback_label=(
+                feedback.feedback_label if feedback else record.feedback_label
+            ),
+            analyst_id=(
+                feedback.user_id if feedback else record.analyst_id
+            ),
+            reviewer_notes=(
+                feedback.reviewer_notes if feedback else record.reviewer_notes
+            ),
+            manual_baseline_minutes=record.manual_baseline_minutes,
+            # Legacy field retained for response compatibility.
+            # It is no longer calculated or used for MTTR.
+            assisted_resolution_minutes=None,
+        )
 
     def load_events(self) -> list[AuditEvent]:
-        events: list[AuditEvent] = []
-        if not self.log_path.exists():
-            return events
-        with self.log_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                raw = line.strip()
-                if not raw:
-                    continue
-                payload = json.loads(raw)
-                events.append(AuditEvent(**payload))
-        return events
+        with SessionLocal() as db:
+            records = db.execute(
+                select(AuditEventRecord)
+                .options(
+                    selectinload(AuditEventRecord.ticket),
+                    selectinload(AuditEventRecord.feedback_events),
+                )
+                .order_by(AuditEventRecord.recorded_at)
+            ).scalars().all()
 
-    def _write_events(self, events: list[AuditEvent]) -> None:
-        with self.log_path.open("w", encoding="utf-8") as f:
-            for ev in events:
-                f.write(json.dumps(ev.to_dict(), ensure_ascii=False) + "\n")
+            return [
+                self._to_audit_event(record)
+                for record in records
+            ]
 
     def log_recommendation(
         self,
@@ -93,35 +168,90 @@ class AuditAndMttrTracker:
         analyst_id: str | None = None,
         manual_baseline_minutes: float | None = None,
     ) -> AuditEvent:
-        existing = self.load_events()
-        seq = len(existing) + 1
-        event = AuditEvent(
-            event_id=f"AUD-{seq:05d}",
-            recorded_at=self._now_iso(),
-            ticket_id=str(ticket.get("ticket_id") or f"TKT-{seq:05d}"),
-            application=str(ticket.get("application") or "Unknown"),
-            environment=str(ticket.get("environment") or "Unknown"),
-            predicted_category=str(classification.category.label),
-            predicted_subcategory=str(classification.subcategory.label),
-            predicted_priority=str(classification.priority.label),
-            category_confidence=float(classification.category.confidence),
-            category_margin=float(classification.category.margin),
-            needs_human_review=bool(classification.needs_human_review),
-            recommendation_status=str(recommendation.status),
-            auto_remediation_performed=bool(recommendation.auto_remediation_performed),
-            top_match_ids=[str(getattr(m, "ticket_id", "")) for m in matches],
-            cited_source_ids=[str(getattr(ev, "source_id", "")) for ev in getattr(recommendation, "evidence", [])],
-            escalation_reasons=list(getattr(recommendation, "escalation_reasons", [])),
-            analyst_id=analyst_id,
-            manual_baseline_minutes=(
-                float(manual_baseline_minutes)
-                if manual_baseline_minutes is not None
-                else self.default_manual_baseline_minutes
-            ),
-        )
-        with self.log_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
-        return event
+
+        ticket_id = str(ticket.get("ticket_id") or "").strip()
+
+        if not ticket_id:
+            raise ValueError("A valid ticket_id is required.")
+
+        with SessionLocal() as db:
+            try:
+                ticket_record = db.execute(
+                    select(TicketRecord).where(
+                        TicketRecord.ticket_id == ticket_id
+                    )
+                ).scalar_one_or_none()
+
+                if ticket_record is None:
+                    ticket_record = TicketRecord(
+                        ticket_id=ticket_id,
+                        title=str(ticket.get("title") or "Untitled ticket"),
+                        description=str(ticket.get("description") or ""),
+                        symptoms=str(ticket.get("symptoms") or ""),
+                        application=str(ticket.get("application") or "Unknown"),
+                        environment=str(ticket.get("environment") or "Unknown"),
+                        category=str(ticket.get("category") or "General"),
+                        subcategory=str(ticket.get("subcategory") or "General"),
+                        priority=str(ticket.get("priority") or "Medium"),
+                        status=str(ticket.get("status") or "open"),
+                        assignment_group=str(
+                            ticket.get("assignment_group") or "unassigned"
+                        ),
+                        resolution_steps=str(ticket.get("resolution_steps") or ""),
+                        kb_ref=ticket.get("kb_ref"),
+                    )
+                    db.add(ticket_record)
+                    db.flush()
+
+                event_id = f"AUD-{uuid.uuid4().hex.upper()}"
+
+                record = AuditEventRecord(
+                    event_id=event_id,
+                    ticket_id=ticket_id,
+                    application=str(ticket.get("application") or "Unknown"),
+                    environment=str(ticket.get("environment") or "Unknown"),
+                    analyst_id=analyst_id,
+                    feedback_label=None,
+                    reviewer_notes="",
+                    predicted_category=str(classification.category.label),
+                    predicted_subcategory=str(classification.subcategory.label),
+                    predicted_priority=str(classification.priority.label),
+                    category_confidence=float(classification.category.confidence),
+                    category_margin=float(classification.category.margin),
+                    needs_human_review=bool(classification.needs_human_review),
+                    recommendation_status=str(recommendation.status),
+                    auto_remediation_performed=bool(
+                        recommendation.auto_remediation_performed
+                    ),
+                    top_match_ids=[
+                        str(getattr(match, "ticket_id", ""))
+                        for match in matches
+                    ],
+                    cited_source_ids=[
+                        str(getattr(evidence, "source_id", ""))
+                        for evidence in getattr(recommendation, "evidence", [])
+                    ],
+                    escalation_reasons=list(
+                        getattr(recommendation, "escalation_reasons", [])
+                    ),
+                    manual_baseline_minutes=(
+                        float(manual_baseline_minutes)
+                        if manual_baseline_minutes is not None
+                        else self.default_manual_baseline_minutes
+                    ),
+                    recorded_at=self._now(),
+                )
+
+                db.add(record)
+                db.commit()
+                db.refresh(record)
+                db.refresh(record, attribute_names=["ticket"])
+
+                return self._to_audit_event(record)
+
+            except Exception:
+                db.rollback()
+                raise
 
     def record_feedback(
         self,
@@ -129,148 +259,195 @@ class AuditAndMttrTracker:
         feedback_label: str,
         analyst_id: str = "analyst_1",
         reviewer_notes: str = "",
-        assisted_resolution_minutes: float | None = None,
     ) -> AuditEvent:
+
         if feedback_label not in VALID_FEEDBACK_LABELS:
             raise ValueError(
-                f"Invalid feedback_label '{feedback_label}'. Expected one of {VALID_FEEDBACK_LABELS}."
+                f"Invalid feedback_label '{feedback_label}'. "
+                f"Expected one of {VALID_FEEDBACK_LABELS}."
             )
 
-        events = self.load_events()
-        updated_event: AuditEvent | None = None
-        for ev in events:
-            if ev.event_id == event_id:
-                ev.feedback_label = feedback_label
-                ev.analyst_id = analyst_id
-                ev.reviewer_notes = reviewer_notes.strip()
-                if assisted_resolution_minutes is not None:
-                    ev.assisted_resolution_minutes = float(assisted_resolution_minutes)
-                elif ev.assisted_resolution_minutes is None:
-                    # Sensible default simulated resolution time when analyst confirms usefulness
-                    ev.assisted_resolution_minutes = (
-                        round(ev.manual_baseline_minutes * 0.45, 2)
-                        if feedback_label == "Useful"
-                        else round(ev.manual_baseline_minutes * 0.85, 2)
+        with SessionLocal() as db:
+            try:
+                record = db.execute(
+                    select(AuditEventRecord)
+                    .where(AuditEventRecord.event_id == event_id)
+                    .options(
+                        selectinload(AuditEventRecord.ticket),
+                        selectinload(AuditEventRecord.feedback_events),
                     )
-                updated_event = ev
-                break
+                ).scalar_one_or_none()
 
-        if updated_event is None:
-            raise KeyError(f"Audit event '{event_id}' not found in {self.log_path}.")
+                if record is None:
+                    raise KeyError(
+                        f"Audit event '{event_id}' not found."
+                    )
 
-        self._write_events(events)
-        return updated_event
+                user_id = self._get_user_id(db, analyst_id)
+
+                feedback = FeedbackEventRecord(
+                    event_id=event_id,
+                    user_id=user_id,
+                    feedback_label=feedback_label,
+                    reviewer_notes=reviewer_notes.strip(),
+                    # No simulated resolution duration.
+                    assisted_resolution_minutes=None,
+                    created_at=self._now(),
+                )
+
+                db.add(feedback)
+
+                # Keep the audit summary fields synchronized
+                # with the latest submitted feedback.
+                record.feedback_label = feedback_label
+                record.reviewer_notes = reviewer_notes.strip()
+
+                db.commit()
+                db.refresh(record)
+
+                return self._to_audit_event(record)
+
+            except Exception:
+                db.rollback()
+                raise
+
+    def update_ticket_status(
+        self,
+        ticket_id: str,
+        new_status: str,
+        analyst_id: str,
+    ) -> dict[str, Any]:
+
+        if new_status not in VALID_TICKET_STATUSES:
+            raise ValueError(
+                f"Invalid status '{new_status}'. "
+                f"Expected one of {VALID_TICKET_STATUSES}."
+            )
+
+        with SessionLocal() as db:
+            try:
+                ticket = db.execute(
+                    select(TicketRecord).where(
+                        TicketRecord.ticket_id == ticket_id
+                    )
+                ).scalar_one_or_none()
+
+                if ticket is None:
+                    raise KeyError(
+                        f"Ticket '{ticket_id}' not found."
+                    )
+
+                user_id = self._get_user_id(db, analyst_id)
+
+                if user_id is None:
+                    raise ValueError(
+                        "The authenticated user does not exist."
+                    )
+
+                previous_status = ticket.status
+
+                ticket.status = new_status
+
+                if new_status == "Resolved":
+                    # Set the timestamp only when the ticket
+                    # first enters Resolved.
+                    if previous_status != "Resolved" or ticket.resolved_at is None:
+                        ticket.resolved_at = self._now()
+                        ticket.resolved_by = user_id
+
+                else:
+                    # Reopening or moving out of Resolved
+                    # clears the current resolution information.
+                    if previous_status == "Resolved":
+                        ticket.resolved_at = None
+                        ticket.resolved_by = None
+
+                db.commit()
+                db.refresh(ticket)
+
+                return {
+                    "ticket_id": ticket.ticket_id,
+                    "previous_status": previous_status,
+                    "status": ticket.status,
+                    "created_at": (
+                        ticket.created_at.isoformat()
+                        if ticket.created_at else None
+                    ),
+                    "resolved_at": (
+                        ticket.resolved_at.isoformat()
+                        if ticket.resolved_at else None
+                    ),
+                    "resolved_by": ticket.resolved_by,
+                }
+
+            except Exception:
+                db.rollback()
+                raise
 
     def compute_mttr_summary(self) -> MttrSummary:
+
         events = self.load_events()
-        feedback_counts = {label: 0 for label in VALID_FEEDBACK_LABELS}
-        for ev in events:
-            if ev.feedback_label in feedback_counts:
-                feedback_counts[ev.feedback_label] += 1
 
-        reviewed = [ev for ev in events if ev.feedback_label is not None]
-        escalated = [ev for ev in events if ev.recommendation_status == "escalate_for_review"]
+        feedback_counts = {
+            label: 0 for label in VALID_FEEDBACK_LABELS
+        }
 
-        if not events:
-            return MttrSummary(
-                total_events=0,
-                reviewed_events=0,
-                escalated_events=0,
-                feedback_counts=feedback_counts,
-            )
+        for event in events:
+            if event.feedback_label in feedback_counts:
+                feedback_counts[event.feedback_label] += 1
 
-        avg_baseline = sum(ev.manual_baseline_minutes for ev in events) / len(events)
-        timed_events = [
-            ev.assisted_resolution_minutes
-            for ev in events
-            if ev.assisted_resolution_minutes is not None
+        reviewed = [
+            event for event in events
+            if event.feedback_label is not None
         ]
-        avg_assisted = (sum(timed_events) / len(timed_events)) if timed_events else avg_baseline
-        avg_saved = avg_baseline - avg_assisted
-        reduction_pct = ((avg_saved / avg_baseline) * 100.0) if avg_baseline > 0 else 0.0
+
+        escalated = [
+            event for event in events
+            if event.recommendation_status == "escalate_for_review"
+        ]
+
+        with SessionLocal() as db:
+            total_resolved = db.execute(
+                select(func.count())
+                .select_from(TicketRecord)
+                .where(TicketRecord.status == "Resolved")
+            ).scalar_one()
+
+            resolved_tickets = db.execute(
+                select(TicketRecord).where(
+                    TicketRecord.status == "Resolved",
+                    TicketRecord.created_at.is_not(None),
+                    TicketRecord.resolved_at.is_not(None),
+                )
+            ).scalars().all()
+
+            durations = []
+
+            for ticket in resolved_tickets:
+                duration = (
+                    ticket.resolved_at - ticket.created_at
+                ).total_seconds() / 60.0
+
+                # Ignore invalid or negative durations.
+                if duration >= 0:
+                    durations.append(duration)
+
+        measured_count = len(durations)
+
+        average_resolution = (
+            sum(durations) / measured_count
+            if measured_count else 0.0
+        )
 
         return MttrSummary(
             total_events=len(events),
             reviewed_events=len(reviewed),
             escalated_events=len(escalated),
             feedback_counts=feedback_counts,
-            avg_manual_baseline_minutes=round(avg_baseline, 2),
-            avg_assisted_minutes=round(avg_assisted, 2),
-            avg_time_saved_minutes=round(avg_saved, 2),
-            mttr_reduction_pct=round(reduction_pct, 2),
+            total_resolved_tickets=total_resolved,
+            measured_tickets=measured_count,
+            unmeasured_resolved_tickets=(
+                total_resolved - measured_count
+            ),
+            avg_resolution_minutes=round(average_resolution, 2),
         )
-
-
-def main() -> None:
-    from concurrent.futures import ThreadPoolExecutor
-    from pathlib import Path as SysPath
-    import pandas as pd
-
-    from src.classifier import TicketClassifier
-    from src.recommender import ResolutionRecommender
-    from src.retriever import RetrievalFilters, TicketRetriever
-
-    data_path = SysPath("data/it_tickets_850.csv")
-    kb_path = SysPath("data/approved_kb.json")
-    if not data_path.exists() or not kb_path.exists():
-        raise FileNotFoundError("Missing dataset or KB file. Run `python src/generate_tickets.py` first.")
-
-    df = pd.read_csv(data_path)
-    clf = TicketClassifier()
-    clf.fit(df)
-    retriever = TicketRetriever(df)
-    recommender = ResolutionRecommender.from_kb_file(kb_path)
-    tracker = AuditAndMttrTracker(log_path="data/audit_log.jsonl", default_manual_baseline_minutes=45.0)
-
-    sample_ticket = {
-        "ticket_id": "INC-DEMO-001",
-        "title": "Upstream 504 gateway timeouts on OrderEngine API (prod)",
-        "description": "OrderEngine requests in prod time out after 30s during peak load.",
-        "symptoms": "HTTP 504 at ingress; upstream keepalive reset; p99 latency > 12s.",
-        "application": "OrderEngine",
-        "environment": "prod",
-    }
-    filters = RetrievalFilters(application="OrderEngine", environment="prod")
-
-    # Parallel classification + retrieval execution
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        fut_triage = pool.submit(clf.predict_ticket, sample_ticket)
-        fut_retrieval = pool.submit(retriever.search, sample_ticket, 3, filters, None)
-        triage = fut_triage.result()
-        retrieval_out = fut_retrieval.result()
-
-    rec = recommender.recommend(
-        ticket=sample_ticket,
-        classification=triage,
-        matches=retrieval_out["matches"],
-        candidate_count=retrieval_out["candidate_count"],
-    )
-
-    logged = tracker.log_recommendation(
-        ticket=sample_ticket,
-        classification=triage,
-        matches=retrieval_out["matches"],
-        recommendation=rec,
-        analyst_id="analyst_demo",
-        manual_baseline_minutes=45.0,
-    )
-    updated = tracker.record_feedback(
-        event_id=logged.event_id,
-        feedback_label="Useful",
-        analyst_id="analyst_demo",
-        reviewer_notes="Step 1 matched ingress keepalive timeout; verified before applying.",
-        assisted_resolution_minutes=18.0,
-    )
-    summary = tracker.compute_mttr_summary()
-
-    print(f"Logged & updated event: {updated.event_id} | Feedback: {updated.feedback_label}")
-    print(
-        f"MTTR Summary: total={summary.total_events}, reviewed={summary.reviewed_events}, "
-        f"escalated={summary.escalated_events}, baseline={summary.avg_manual_baseline_minutes}m, "
-        f"assisted={summary.avg_assisted_minutes}m, saved={summary.avg_time_saved_minutes}m "
-        f"({summary.mttr_reduction_pct}% reduction)"
-    )
-
-
-if __name__ == "__main__":
-    main()

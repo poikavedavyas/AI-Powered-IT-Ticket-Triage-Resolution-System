@@ -101,6 +101,17 @@ class TicketRetriever:
             if pd.notna(end_dt):
                 mask &= self.df["_created_dt"] <= end_dt
 
+        if filters.resolved_only:
+            status_values = (
+                self.df["status"]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .str.lower()
+            )
+
+            mask &= status_values == "resolved"
+
         return self.df.index[mask]
 
     def search(

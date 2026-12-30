@@ -7,8 +7,18 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
-DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/it_ticket_assistant"
+DEFAULT_DATABASE_URL = (
+    "postgresql://postgres:postgres@localhost:5432/it_ticket_assistant"
+)
+
 DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+
+if DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace(
+        "postgresql://",
+        "postgresql+psycopg://",
+        1
+    )
 
 engine = create_engine(
     DATABASE_URL,

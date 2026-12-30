@@ -1,3 +1,4 @@
+
 services:
   db:
     image: postgres:16-alpine
@@ -5,6 +6,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-it_tickets}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -12,6 +15,19 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  init:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-it_tickets}
+    command: ["python", "-m", "src.init_db"]
+    depends_on:
+      db:
+        condition: service_healthy
 
   api:
     build:
@@ -24,6 +40,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      init:
+        condition: service_completed_successfully
     ports:
       - "8000:8000"
 

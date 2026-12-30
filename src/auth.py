@@ -94,6 +94,7 @@ def get_user_by_email(email: str) -> dict[str, Any] | None:
             return cur.fetchone()
 
 
+
 def create_user(email: str, full_name: str, password: str, role: str = "analyst") -> dict[str, Any]:
     normalized = email.strip().lower()
     user_id = f"usr_{uuid.uuid4().hex[:12]}"
@@ -103,14 +104,23 @@ def create_user(email: str, full_name: str, password: str, role: str = "analyst"
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO users (user_id, email, full_name, role, password_hash, is_active)
-                VALUES (%s, %s, %s, %s, %s, TRUE)
+                INSERT INTO users (
+                    user_id,
+                    email,
+                    full_name,
+                    role,
+                    password_hash,
+                    is_active,
+                    created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, TRUE, NOW())
                 RETURNING user_id, email, full_name, role, is_active
                 """,
                 (user_id, normalized, full_name.strip(), role, pw_hash),
             )
             row = cur.fetchone()
         conn.commit()
+
     return row
 
 

@@ -7,6 +7,7 @@ import {
   register,
   submitFeedback,
   triageTicket,
+  updateTicketStatus,
 } from './api'
 import './App.css'
 
@@ -33,9 +34,14 @@ export default function App() {
   const [triageError, setTriageError] = useState('')
   const [result, setResult] = useState(null)
 
-  const [resolutionMinutes, setResolutionMinutes] = useState(12)
   const [feedbackStatus, setFeedbackStatus] = useState('')
   const [mttr, setMttr] = useState(null)
+
+  const [ticketId, setTicketId] = useState('')
+
+  const [ticketStatus, setTicketStatus] = useState('open')
+  const [statusLoading, setStatusLoading] = useState(false)
+  const [statusMessage, setStatusMessage] = useState('')
 
   const handleLogout = () => {
     localStorage.removeItem('ita_token')
@@ -105,8 +111,18 @@ export default function App() {
     setFeedbackStatus('')
     setTriageLoading(true)
     try {
-      const data = await triageTicket(token, form)
+      const generatedTicketId = `INC-${crypto.randomUUID()}`
+      setTicketId(generatedTicketId)
+
+      const data = await triageTicket(token, {
+        ...form,
+        ticket_id: generatedTicketId,
+      })
+
+      setTicketStatus('open')
+      setStatusMessage('')
       setResult(data)
+
     } catch (err) {
       setTriageError(err.message)
     } finally {
@@ -114,17 +130,39 @@ export default function App() {
     }
   }
 
+  const handleStatusUpdate = async (newStatus) => {
+    if (!result?.ticket_id) return
+
+    setStatusLoading(true)
+    setStatusMessage('')
+
+    try {
+      await updateTicketStatus(token, result.ticket_id, newStatus)
+
+      setTicketStatus(newStatus)
+      setStatusMessage(`Ticket status updated to ${newStatus}.`)
+
+      await loadMttr(token)
+    } catch (err) {
+      setStatusMessage(`Error: ${err.message}`)
+    } finally {
+      setStatusLoading(false)
+    }
+  }
+
   const handleFeedback = async (label) => {
-    if (!result?.audit_event_id) return
-    setFeedbackStatus('Saving...')
+  if (!result?.audit_event_id) return
+
+  setFeedbackStatus('Saving...')
+
     try {
       await submitFeedback(token, {
         event_id: result.audit_event_id,
         feedback_label: label,
-        resolution_minutes: resolutionMinutes,
       })
+
       setFeedbackStatus(`Saved feedback: ${label}`)
-      loadMttr(token)
+      await loadMttr(token)
     } catch (err) {
       setFeedbackStatus(`Error: ${err.message}`)
     }
@@ -218,13 +256,32 @@ export default function App() {
           {currentUser && <small className="muted">{currentUser.email} ({currentUser.role})</small>}
         </div>
         <div className="topbar-right">
-          {mttr && (
-            <div className="metrics">
-              <span>Events: <strong>{mttr.total_events}</strong></span>
-              <span>Reviewed: <strong>{mttr.reviewed_events}</strong></span>
-              <span>MTTR Cut: <strong>{mttr.mttr_reduction_pct}%</strong></span>
-            </div>
-          )}
+          
+        {mttr && (
+          <div className="metrics">
+            <span>
+              Total Resolved: <strong>{mttr.total_resolved_tickets}</strong>
+            </span>
+
+            <span>
+              Measured: <strong>{mttr.measured_tickets}</strong>
+            </span>
+
+            <span>
+              Average MTTR:{' '}
+              <strong>{mttr.avg_resolution_minutes.toFixed(2)} min</strong>
+            </span>
+
+            <span>
+              Unmeasured: <strong>{mttr.unmeasured_resolved_tickets}</strong>
+            </span>
+
+            <span className="muted">
+              Average is calculated using tickets with valid creation and resolution timestamps.
+            </span>
+          </div>
+        )}
+
           <button className="ghost" onClick={handleLogout}>Sign Out</button>
         </div>
       </header>
@@ -299,6 +356,34 @@ export default function App() {
                   Audit ID: <strong>{result.audit_event_id}</strong> · {result.latency_ms} ms
                 </span>
               </div>
+              <div className="feedback-box">
+                <h3>Ticket Lifecycle</h3>
+
+                <p>
+                  Ticket ID: <strong>{result.ticket_id}</strong>
+                </p>
+
+                <label>
+                  Update Status
+                  <select
+                    value={ticketStatus}
+                    onChange={(e) => handleStatusUpdate(e.target.value)}
+                    disabled={statusLoading}
+                  >
+                    <option value="open">Open</option>
+                    <option value="In Progress">In Progress</option>
+                    <option value="Escalated">Escalated</option>
+                    <option value="Resolved">Resolved</option>
+                    <option value="Closed">Closed</option>
+                  </select>
+                </label>
+
+                {statusLoading && <small>Updating status...</small>}
+
+                {statusMessage && (
+                  <small className="muted">{statusMessage}</small>
+                )}
+              </div>
 
               <div className="pred-grid">
                 <div className="pred-box">
@@ -344,16 +429,6 @@ export default function App() {
               <div className="feedback-box">
                 <h3>Analyst Feedback</h3>
                 <div className="row align-center">
-                  <label className="inline-label">
-                    Resolution (min)
-                    <input
-                      type="number"
-                      min={1}
-                      value={resolutionMinutes}
-                      onChange={(e) => setResolutionMinutes(e.target.value)}
-                      style={{ width: 90 }}
-                    />
-                  </label>
                   <div className="btn-group">
                     <button type="button" onClick={() => handleFeedback('Useful')}>Useful</button>
                     <button type="button" className="ghost" onClick={() => handleFeedback('Incorrect')}>Incorrect</button>
